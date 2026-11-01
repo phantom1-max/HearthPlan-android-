@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -157,9 +158,26 @@ fun EditorScreen(
                             )
                         }
 
+                        // Quick Share High-Res Canvas PDF Button
+                        FilledTonalIconButton(
+                            onClick = {
+                                val file = viewModel.captureAndShareCurrentCanvas(context)
+                                if (file == null) {
+                                    Toast.makeText(context, "Could not capture canvas PDF", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.testTag("quick_share_canvas_pdf_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Share,
+                                contentDescription = "Share Canvas as High-Res PDF",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
                         Spacer(modifier = Modifier.width(4.dp))
 
-                        // Export PDF / Share Button
+                        // Export PDF / Share Menu Button
                         FilledTonalButton(
                             onClick = { showExportDialog = true },
                             modifier = Modifier.testTag("export_menu_button")
@@ -711,8 +729,10 @@ fun EditorScreen(
     if (showExportDialog) {
         ExportDialog(
             project = curProj,
+            activeFloor = activeFloor,
             onDismiss = { showExportDialog = false },
             onExportPdf = { viewModel.exportPdf(context) },
+            onCaptureCanvasPdf = { viewModel.captureCurrentCanvasToPdf(context) },
             onExportJson = { viewModel.exportJson() },
             onSaveAsTemplate = {
                 viewModel.cloneTemplate(curProj.copy(isBuiltinTemplate = true, name = "${curProj.name} (Template)"))

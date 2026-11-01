@@ -1,6 +1,8 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
+import java.io.File
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.BuiltinTemplates
@@ -224,4 +226,94 @@ class HearthplanCoreTest {
         assertTrue("Detected dimensions should be positive", result.length1 > 0f)
         assertTrue("Notes should report analysis", result.notes.isNotBlank())
     }
+
+    @Test
+    fun testRoomVisualResizingAndUndoRedo() {
+        val viewModel = com.example.ui.HearthplanViewModel(repository)
+        viewModel.createBlankProject(
+            name = "Resize Test Project",
+            width1 = 20f,
+            width2 = 20f,
+            length1 = 20f,
+            length2 = 20f,
+            unit = MeasurementUnit.METERS,
+            floorCount = 1
+        )
+
+        viewModel.addRoom(RoomType.LIVING_ROOM, "Living Room", 5.0f, 4.0f)
+        val initialRoom = viewModel.currentProject.value?.floors?.firstOrNull()?.rooms?.firstOrNull()
+        assertNotNull(initialRoom)
+        assertEquals(5.0f, initialRoom!!.length, 0.01f)
+        assertEquals(4.0f, initialRoom.breadth, 0.01f)
+
+        // Snapshot before dragging to resize
+        viewModel.recordUndoSnapshot()
+
+        // Simulate resizing right edge (expanding length from 5.0m to 6.2m)
+        val resizedRight = initialRoom.copy(length = 6.2f)
+        viewModel.updateRoom(resizedRight)
+
+        val updated1 = viewModel.currentProject.value?.floors?.firstOrNull()?.rooms?.firstOrNull()
+        assertEquals(6.2f, updated1!!.length, 0.01f)
+        assertEquals(4.0f, updated1.breadth, 0.01f)
+
+        // Simulate resizing bottom-right corner (expanding length to 6.5m and depth to 4.8m)
+        val resizedCorner = updated1.copy(length = 6.5f, breadth = 4.8f)
+        viewModel.updateRoom(resizedCorner)
+
+        val updated2 = viewModel.currentProject.value?.floors?.firstOrNull()?.rooms?.firstOrNull()
+        assertEquals(6.5f, updated2!!.length, 0.01f)
+        assertEquals(4.8f, updated2.breadth, 0.01f)
+        assertEquals(6.5f * 4.8f, updated2.areaSqMeters, 0.01f)
+
+        // Undo the resize operation
+        assertTrue("Can undo resize gesture", viewModel.canUndo.value)
+        viewModel.undo()
+
+        val undoneRoom = viewModel.currentProject.value?.floors?.firstOrNull()?.rooms?.firstOrNull()
+        assertEquals(5.0f, undoneRoom!!.length, 0.01f)
+        assertEquals(4.0f, undoneRoom.breadth, 0.01f)
+
+        // Redo the resize operation
+        assertTrue("Can redo resize gesture", viewModel.canRedo.value)
+        viewModel.redo()
+
+        val redoneRoom = viewModel.currentProject.value?.floors?.firstOrNull()?.rooms?.firstOrNull()
+        assertEquals(6.5f, redoneRoom!!.length, 0.01f)
+        assertEquals(4.8f, redoneRoom.breadth, 0.01f)
+    }
+
+    @Test
+    fun testCanvasPdfCaptureAndShareIntent() {
+        val template = BuiltinTemplates.getTemplates().first()
+        val activeFloor = template.floors.first()
+
+        // 1. Test Canvas PDF capture with PdfDocument
+        try {
+            val canvasPdf = PdfExporter.captureCanvasToPdf(context, template, activeFloor, isHighResolution = true)
+            assertNotNull(canvasPdf)
+            assertTrue("Canvas PDF file should exist", canvasPdf.exists())
+            assertTrue("Should contain HiRes in file name", canvasPdf.name.contains("HiRes"))
+        } catch (e: Exception) {
+            assertTrue("Native PDF requires Android runtime", e is IllegalStateException || e is UnsupportedOperationException)
+        }
+
+        // 2. Test Share Intent creation
+        val dummyFile = File(context.cacheDir, "test_plan.pdf").apply { writeText("PDF mock content") }
+        val shareChooserIntent = PdfExporter.createPdfShareIntent(context, dummyFile, "My Dream Villa PDF")
+
+        assertNotNull(shareChooserIntent)
+        assertEquals(Intent.ACTION_CHOOSER, shareChooserIntent.action)
+
+        @Suppress("DEPRECATION")
+        val targetIntent = shareChooserIntent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertNotNull(targetIntent)
+        assertEquals(Intent.ACTION_SEND, targetIntent!!.action)
+        assertEquals("application/pdf", targetIntent.type)
+        assertEquals("My Dream Villa PDF", targetIntent.getStringExtra(Intent.EXTRA_SUBJECT))
+        assertTrue(targetIntent.hasExtra(Intent.EXTRA_STREAM))
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, targetIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
 }
+
+

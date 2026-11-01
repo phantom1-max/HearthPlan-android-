@@ -20,9 +20,30 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import com.example.model.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.round
+import kotlin.math.roundToInt
 
 enum class ResizeHandle {
     NONE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT,
@@ -112,7 +133,7 @@ fun FloorPlanCanvas(
 
     // Helper to find handle at screen position
     fun hitTestHandle(screenPos: Offset, elemX: Float, elemY: Float, elemW: Float, elemH: Float, isFurniture: Boolean): ResizeHandle {
-        val handleRadius = 24f // large touch target (48dp diameter)
+        val handleRadius = 44f // generous touch target (88px diameter, ~48dp)
 
         val topLeft = worldToScreen(elemX, elemY)
         val topRight = worldToScreen(elemX + elemW, elemY)
@@ -261,10 +282,10 @@ fun FloorPlanCanvas(
                                         val minSize = 0.8f
 
                                         when (activeHandle) {
-                                            ResizeHandle.RIGHT_EDGE, ResizeHandle.BOTTOM_RIGHT -> {
+                                            ResizeHandle.RIGHT_EDGE, ResizeHandle.BOTTOM_RIGHT, ResizeHandle.TOP_RIGHT -> {
                                                 newL = applyGridSnap((initSize.width + deltaX).coerceAtLeast(minSize))
                                             }
-                                            ResizeHandle.LEFT_EDGE, ResizeHandle.BOTTOM_LEFT -> {
+                                            ResizeHandle.LEFT_EDGE, ResizeHandle.BOTTOM_LEFT, ResizeHandle.TOP_LEFT -> {
                                                 val proposedW = (initSize.width - deltaX).coerceAtLeast(minSize)
                                                 newX = applyGridSnap(initPos.x + (initSize.width - proposedW))
                                                 newL = proposedW
@@ -396,6 +417,22 @@ fun FloorPlanCanvas(
                 val rH = selectedRoom.breadth * currentPixelsPerMeter
                 drawSelectionHandles(this, rPos.x, rPos.y, rW, rH, isFurniture = false)
             }
+        }
+
+        // Compose-based touch listeners to allow users to visually resize room dimensions on the canvas using drag gestures
+        val selectedRoom = (selectedElement as? SelectedElement.Room)?.let { sel ->
+            activeFloor.rooms.find { it.id == sel.id }
+        }
+        if (selectedRoom != null && canvasSize.width > 0f && canvasSize.height > 0f) {
+            ComposeRoomResizeHandles(
+                room = selectedRoom,
+                unit = project.unit,
+                worldToScreen = ::worldToScreen,
+                currentPixelsPerMeter = currentPixelsPerMeter,
+                applyGridSnap = ::applyGridSnap,
+                onStartModifying = onStartModifying,
+                onUpdateRoom = onUpdateRoom
+            )
         }
     }
 }
@@ -822,3 +859,278 @@ private fun drawSelectionHandles(
         scope.drawCircle(Color(0xFFD97706), radius = handleRadius, center = Offset(x + w / 2f, stemTop))
     }
 }
+
+// ---------------- Compose Touch-Based Room Resize Handles ----------------
+
+@Composable
+private fun ComposeRoomResizeHandles(
+    room: RoomItem,
+    unit: MeasurementUnit,
+    worldToScreen: (Float, Float) -> Offset,
+    currentPixelsPerMeter: Float,
+    applyGridSnap: (Float) -> Float,
+    onStartModifying: () -> Unit,
+    onUpdateRoom: (RoomItem) -> Unit
+) {
+    var activeHandle by remember { mutableStateOf(ResizeHandle.NONE) }
+    var initBounds by remember { mutableStateOf<Triple<Offset, Float, Float>?>(null) }
+    var accumulatedDeltaX by remember { mutableStateOf(0f) }
+    var accumulatedDeltaY by remember { mutableStateOf(0f) }
+
+    val rPos = worldToScreen(room.x, room.y)
+    val rW = room.length * currentPixelsPerMeter
+    val rH = room.breadth * currentPixelsPerMeter
+
+    val handles = remember(rPos, rW, rH) {
+        listOf(
+            ResizeHandle.TOP_LEFT to Offset(rPos.x, rPos.y),
+            ResizeHandle.TOP_EDGE to Offset(rPos.x + rW / 2f, rPos.y),
+            ResizeHandle.TOP_RIGHT to Offset(rPos.x + rW, rPos.y),
+            ResizeHandle.RIGHT_EDGE to Offset(rPos.x + rW, rPos.y + rH / 2f),
+            ResizeHandle.BOTTOM_RIGHT to Offset(rPos.x + rW, rPos.y + rH),
+            ResizeHandle.BOTTOM_EDGE to Offset(rPos.x + rW / 2f, rPos.y + rH),
+            ResizeHandle.BOTTOM_LEFT to Offset(rPos.x, rPos.y + rH),
+            ResizeHandle.LEFT_EDGE to Offset(rPos.x, rPos.y + rH / 2f)
+        )
+    }
+
+    // Render 8 Compose touch targets with >= 48dp touchable bounds
+    for ((handle, screenCenter) in handles) {
+        key(handle) {
+            RoomHandleTouchTarget(
+                handle = handle,
+                screenCenter = screenCenter,
+                isActive = activeHandle == handle,
+                onDragStart = {
+                    activeHandle = handle
+                    initBounds = Triple(Offset(room.x, room.y), room.length, room.breadth)
+                    accumulatedDeltaX = 0f
+                    accumulatedDeltaY = 0f
+                    onStartModifying()
+                },
+                onDrag = { dragAmount ->
+                    val bounds = initBounds ?: return@RoomHandleTouchTarget
+                    val initX = bounds.first.x
+                    val initY = bounds.first.y
+                    val initLen = bounds.second
+                    val initBreadth = bounds.third
+
+                    accumulatedDeltaX += dragAmount.x / currentPixelsPerMeter
+                    accumulatedDeltaY += dragAmount.y / currentPixelsPerMeter
+
+                    val minDim = 0.8f
+
+                    when (handle) {
+                        ResizeHandle.RIGHT_EDGE -> {
+                            val newL = applyGridSnap((initLen + accumulatedDeltaX).coerceAtLeast(minDim))
+                            onUpdateRoom(room.copy(length = newL))
+                        }
+                        ResizeHandle.BOTTOM_EDGE -> {
+                            val newB = applyGridSnap((initBreadth + accumulatedDeltaY).coerceAtLeast(minDim))
+                            onUpdateRoom(room.copy(breadth = newB))
+                        }
+                        ResizeHandle.BOTTOM_RIGHT -> {
+                            val newL = applyGridSnap((initLen + accumulatedDeltaX).coerceAtLeast(minDim))
+                            val newB = applyGridSnap((initBreadth + accumulatedDeltaY).coerceAtLeast(minDim))
+                            onUpdateRoom(room.copy(length = newL, breadth = newB))
+                        }
+                        ResizeHandle.LEFT_EDGE -> {
+                            val proposedW = (initLen - accumulatedDeltaX).coerceAtLeast(minDim)
+                            val snappedW = applyGridSnap(proposedW)
+                            val newX = (initX + (initLen - snappedW)).coerceAtLeast(0f)
+                            onUpdateRoom(room.copy(x = newX, length = snappedW))
+                        }
+                        ResizeHandle.TOP_EDGE -> {
+                            val proposedH = (initBreadth - accumulatedDeltaY).coerceAtLeast(minDim)
+                            val snappedH = applyGridSnap(proposedH)
+                            val newY = (initY + (initBreadth - snappedH)).coerceAtLeast(0f)
+                            onUpdateRoom(room.copy(y = newY, breadth = snappedH))
+                        }
+                        ResizeHandle.TOP_LEFT -> {
+                            val proposedW = (initLen - accumulatedDeltaX).coerceAtLeast(minDim)
+                            val snappedW = applyGridSnap(proposedW)
+                            val newX = (initX + (initLen - snappedW)).coerceAtLeast(0f)
+
+                            val proposedH = (initBreadth - accumulatedDeltaY).coerceAtLeast(minDim)
+                            val snappedH = applyGridSnap(proposedH)
+                            val newY = (initY + (initBreadth - snappedH)).coerceAtLeast(0f)
+
+                            onUpdateRoom(room.copy(x = newX, y = newY, length = snappedW, breadth = snappedH))
+                        }
+                        ResizeHandle.TOP_RIGHT -> {
+                            val newL = applyGridSnap((initLen + accumulatedDeltaX).coerceAtLeast(minDim))
+
+                            val proposedH = (initBreadth - accumulatedDeltaY).coerceAtLeast(minDim)
+                            val snappedH = applyGridSnap(proposedH)
+                            val newY = (initY + (initBreadth - snappedH)).coerceAtLeast(0f)
+
+                            onUpdateRoom(room.copy(y = newY, length = newL, breadth = snappedH))
+                        }
+                        ResizeHandle.BOTTOM_LEFT -> {
+                            val proposedW = (initLen - accumulatedDeltaX).coerceAtLeast(minDim)
+                            val snappedW = applyGridSnap(proposedW)
+                            val newX = (initX + (initLen - snappedW)).coerceAtLeast(0f)
+
+                            val newB = applyGridSnap((initBreadth + accumulatedDeltaY).coerceAtLeast(minDim))
+
+                            onUpdateRoom(room.copy(x = newX, length = snappedW, breadth = newB))
+                        }
+                        else -> {}
+                    }
+                },
+                onDragEnd = {
+                    activeHandle = ResizeHandle.NONE
+                    initBounds = null
+                }
+            )
+        }
+    }
+
+    // Dynamic dimension callout HUD that follows the room bounds
+    val hudCenter = remember(rPos, rW, rH) {
+        if (rPos.y > 55f) {
+            Offset(rPos.x + rW / 2f, rPos.y - 34f)
+        } else {
+            Offset(rPos.x + rW / 2f, rPos.y + rH + 16f)
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .offset {
+                val halfWidthApprox = 90.dp.toPx()
+                IntOffset(
+                    (hudCenter.x - halfWidthApprox).roundToInt().coerceAtLeast(12),
+                    hudCenter.y.roundToInt().coerceAtLeast(12)
+                )
+            }
+            .testTag("room_resize_hud"),
+        shape = RoundedCornerShape(20.dp),
+        color = if (activeHandle != ResizeHandle.NONE) Color(0xFF0F172A) else Color(0xEE0F172A),
+        shadowElevation = if (activeHandle != ResizeHandle.NONE) 8.dp else 4.dp,
+        border = BorderStroke(
+            1.dp,
+            if (activeHandle != ResizeHandle.NONE) Color(0xFF38BDF8) else Color(0xFF475569)
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (activeHandle != ResizeHandle.NONE) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(Color(0xFF38BDF8), CircleShape)
+                )
+            }
+            Text(
+                text = "↔ ${unit.format(room.length)} × ↕ ${unit.format(room.breadth)}",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp
+            )
+            Text(
+                text = "(${unit.formatArea(room.areaSqMeters)})",
+                color = Color(0xFF94A3B8),
+                fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoomHandleTouchTarget(
+    handle: ResizeHandle,
+    screenCenter: Offset,
+    isActive: Boolean,
+    onDragStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit
+) {
+    val density = LocalDensity.current
+    val isCorner = handle in listOf(
+        ResizeHandle.TOP_LEFT, ResizeHandle.TOP_RIGHT,
+        ResizeHandle.BOTTOM_LEFT, ResizeHandle.BOTTOM_RIGHT
+    )
+    val isHorizontalEdge = handle in listOf(ResizeHandle.TOP_EDGE, ResizeHandle.BOTTOM_EDGE)
+
+    // Touch target of 48.dp x 48.dp for accessibility standards
+    Box(
+        modifier = Modifier
+            .offset {
+                val halfSizePx = with(density) { 24.dp.toPx() }
+                IntOffset(
+                    (screenCenter.x - halfSizePx).roundToInt(),
+                    (screenCenter.y - halfSizePx).roundToInt()
+                )
+            }
+            .size(48.dp)
+            .testTag("room_resize_handle_${handle.name.lowercase()}")
+            .pointerInput(handle) {
+                detectDragGestures(
+                    onDragStart = { _ -> onDragStart() },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        onDrag(dragAmount)
+                    },
+                    onDragEnd = { onDragEnd() },
+                    onDragCancel = { onDragEnd() }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val handleColor = if (isActive) Color(0xFF0284C7) else Color(0xFF2563EB)
+        val strokeColor = Color.White
+
+        if (isCorner) {
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .background(Color(0x330284C7), CircleShape)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(if (isActive) 16.dp else 13.dp)
+                    .shadow(if (isActive) 5.dp else 2.dp, CircleShape)
+                    .background(handleColor, CircleShape)
+                    .border(BorderStroke(if (isActive) 2.5.dp else 2.dp, strokeColor), CircleShape)
+            )
+        } else if (isHorizontalEdge) {
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp, 16.dp)
+                        .background(Color(0x330284C7), RoundedCornerShape(8.dp))
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(if (isActive) 24.dp else 20.dp, if (isActive) 9.dp else 7.dp)
+                    .shadow(if (isActive) 5.dp else 2.dp, RoundedCornerShape(4.dp))
+                    .background(handleColor, RoundedCornerShape(4.dp))
+                    .border(BorderStroke(if (isActive) 2.dp else 1.5.dp, strokeColor), RoundedCornerShape(4.dp))
+            )
+        } else {
+            // Vertical Edge
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp, 28.dp)
+                        .background(Color(0x330284C7), RoundedCornerShape(8.dp))
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(if (isActive) 9.dp else 7.dp, if (isActive) 24.dp else 20.dp)
+                    .shadow(if (isActive) 5.dp else 2.dp, RoundedCornerShape(4.dp))
+                    .background(handleColor, RoundedCornerShape(4.dp))
+                    .border(BorderStroke(if (isActive) 2.dp else 1.5.dp, strokeColor), RoundedCornerShape(4.dp))
+            )
+        }
+    }
+}
+

@@ -620,6 +620,29 @@ class HearthplanViewModel(
         }
     }
 
+    fun captureCurrentCanvasToPdf(context: Context): File? {
+        val proj = _currentProject.value ?: return null
+        val curFloor = getActiveFloor(proj) ?: return null
+        return try {
+            PdfExporter.captureCanvasToPdf(context, proj, curFloor, isHighResolution = true)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    fun captureAndShareCurrentCanvas(context: Context): File? {
+        val proj = _currentProject.value ?: return null
+        val curFloor = getActiveFloor(proj) ?: return null
+        return try {
+            PdfExporter.captureAndShareCanvas(context, proj, curFloor)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+
     fun exportJson(): String? {
         val proj = _currentProject.value ?: return null
         return repository.exportProjectToJson(proj)
